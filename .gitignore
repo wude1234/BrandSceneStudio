@@ -1,0 +1,40 @@
+# Python
+__pycache__/
+*.py[cod]
+*.so
+.pytest_cache/
+.mypy_cache/
+.ruff_cache/
+.coverage
+htmlcov/
+.venv/
+venv/
+
+# Credentials and local environment
+.env
+.env.*
+!.env.example
+*.key
+*.pem
+
+# Models, datasets, and generated artifacts
+models/
+checkpoints/
+third_party/
+outputs/
+examples/
+reports/
+experiments/
+*.log
+
+# Local machine configuration and internal project notes
+configs/brandscene_ssd1.yaml
+configs/fusion_qa_thresholds.json
+docs/
+AGENTS.md
+scripts/project_guard.py
+
+# Editors and OS files
+.idea/
+.vscode/
+.DS_Store

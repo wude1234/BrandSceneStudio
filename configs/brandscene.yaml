@@ -1,0 +1,48 @@
+runtime:
+  output_root: outputs/runs
+  gpu_id: 0
+  layout_backend: heuristic
+  agent_mode: graph
+  qa_backend: heuristic
+  background_backend: mock
+  fusion_backend: harmonize
+  fusion_refine_backend: none
+  fusion_refine_policy: never
+  enable_fusion_qa: true
+  fusion_retry_max_attempts: 2
+  fusion_qa_thresholds_path: configs/fusion_qa_thresholds.json
+  max_retry_per_stage: 1
+  dry_run: false
+  render_poster_text: true
+  enable_ocr_check: true
+  enable_light_retry: true
+  enable_background_retry: true
+  background_retry_max_attempts: 1
+
+models:
+  openai_model: gpt-5.5
+  openai_image_model: gpt-image-2
+  vlm_model_or_api: heuristic_vlm_stub
+  local_flux_repo: ../flux
+  local_flux_python: python
+  hf_hub_cache: ~/.cache/huggingface/hub
+  offline_hf: false
+  poster_font_path: /usr/share/fonts/truetype/dejavu/DejaVuSans.ttf
+
+generation:
+  canvas_size: [1024, 1024]
+  flux_width: 512
+  flux_height: 512
+  flux_steps: 30
+  flux_guidance: 2.5
+  flux_offload: true
+  flux_execution_mode: subprocess
+
+powerpaint:
+  python: python
+  repo: third_party/PowerPaint
+  checkpoint: models/powerpaint
+  steps: 30
+  guidance: 7.5
+  roi_size: 640
+  timeout_seconds: 900

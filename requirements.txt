@@ -1,0 +1,7 @@
+gradio
+openai
+pyyaml
+pillow
+numpy
+opencv-python-headless
+scipy
