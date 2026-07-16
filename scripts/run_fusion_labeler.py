@@ -59,13 +59,26 @@ def main() -> int:
     cases = manifest["cases"]
     label_rows = labels["labels"]
 
+    def completed_count() -> int:
+        return sum(row.get("preference") in {"v1", "v2", "tie"} for row in label_rows)
+
+    def next_unlabeled(start: int) -> int:
+        for index in range(max(0, start), len(label_rows)):
+            if label_rows[index].get("preference") is None:
+                return index
+        for index in range(0, max(0, start)):
+            if label_rows[index].get("preference") is None:
+                return index
+        return min(max(0, start - 1), len(label_rows) - 1)
+
     def view(index: int):
         index = max(0, min(int(index), len(cases) - 1))
         case = cases[index]
         row = label_rows[index]
         return (
             index,
-            f"Case {index + 1}/{len(cases)} | {case['product_id']} | {case['category']}",
+            f"Case {index + 1}/{len(cases)} | Saved {completed_count()}/{len(cases)} | "
+            f"{case['product_id']} | {case['category']}",
             case["source_product"],
             case["background"],
             case["mask_clean"],
@@ -91,13 +104,13 @@ def main() -> int:
         }
         label_rows[index] = normalize_label(proposed, cases[index])
         save_labels(labels_path, labels)
-        return view(min(index + 1, len(cases) - 1))
+        return view(next_unlabeled(index + 1))
 
     def previous(index: int):
         return view(max(0, int(index) - 1))
 
     with gr.Blocks(title="BrandScene Fusion Review") as demo:
-        index_state = gr.State(0)
+        index_state = gr.State(next_unlabeled(0))
         progress = gr.Markdown()
         with gr.Row():
             source = gr.Image(label="Source product", height=260)
