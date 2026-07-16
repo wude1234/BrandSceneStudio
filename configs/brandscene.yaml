@@ -5,13 +5,15 @@ runtime:
   agent_mode: graph
   qa_backend: heuristic
   background_backend: mock
-  fusion_backend: harmonize
+  fusion_backend: composite
   fusion_refine_backend: none
   fusion_refine_policy: never
-  enable_fusion_qa: true
+  enable_fusion_qa: false
   fusion_retry_max_attempts: 2
   fusion_qa_thresholds_path: configs/fusion_qa_thresholds.json
   max_retry_per_stage: 1
+  enable_experience_memory: false
+  experience_memory_path: outputs/experience_memory.json
   dry_run: false
   render_poster_text: true
   enable_ocr_check: true

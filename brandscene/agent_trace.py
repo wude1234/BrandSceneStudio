@@ -54,8 +54,19 @@ def route_retry_target(
     aesthetic_report: dict[str, Any],
     vlm_qa_report: dict[str, Any] | None = None,
     fusion_qa_report: dict[str, Any] | None = None,
+    commitment_report: dict[str, Any] | None = None,
 ) -> dict[str, Any]:
     """Return a deterministic retry route from available QA reports."""
+
+    if commitment_report:
+        summary = commitment_report.get("summary", {}) or {}
+        target = str(summary.get("retry_target", "none"))
+        if target not in {"none", ""}:
+            return {
+                "retry_target": target,
+                "reason": str(summary.get("reason", "commitment_requires_action")),
+                "commitment_driven": True,
+            }
 
     warnings = quality_report.get("warnings", []) or []
     warning_types = {str(item.get("type", "")) for item in warnings if isinstance(item, dict)}
@@ -63,7 +74,13 @@ def route_retry_target(
     findings = aesthetic_report.get("findings", []) or []
     finding_types = {str(item.get("type", "")) for item in findings if isinstance(item, dict)}
 
-    if fusion_qa_report and fusion_qa_report.get("calibrated") and fusion_qa_report.get("status") == "fail":
+    fusion_identity_failed = (
+        (((fusion_qa_report or {}).get("checks", {}) or {}).get("identity_protection", {}) or {}).get("pass")
+        is False
+    )
+    if fusion_qa_report and fusion_qa_report.get("status") == "fail" and (
+        fusion_qa_report.get("calibrated") or fusion_identity_failed
+    ):
         return {
             "retry_target": "fusion",
             "reason": str(fusion_qa_report.get("reason", "fusion_quality_failed")),

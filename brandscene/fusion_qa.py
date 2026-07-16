@@ -26,6 +26,15 @@ THRESHOLD_KEYS = {
     "core_lock_ratio": "core_lock_ratio_min",
 }
 
+CHECK_KINDS = {
+    "edge_halo": "diagnostic_feature",
+    "boundary_sharpness_mismatch": "diagnostic_feature",
+    "lighting_mismatch": "diagnostic_feature",
+    "support_alignment": "diagnostic_feature",
+    "shadow_alignment": "diagnostic_feature",
+    "identity_protection": "hard_invariant",
+}
+
 
 def load_fusion_thresholds(path: str | Path | None) -> dict[str, float] | None:
     if path is None:
@@ -255,20 +264,27 @@ def _apply_thresholds(checks: dict[str, Any], thresholds: dict[str, float]) -> N
     coverage_min = thresholds.get("contact_coverage_min")
     core_min = thresholds.get("core_lock_ratio_min", 0.95)
 
-    checks["edge_halo"]["pass"] = edge_limit is None or checks["edge_halo"]["score"] <= edge_limit
-    checks["boundary_sharpness_mismatch"]["pass"] = (
-        sharp_limit is None or checks["boundary_sharpness_mismatch"]["score"] <= sharp_limit
+    checks["edge_halo"]["pass"] = (
+        None if edge_limit is None else checks["edge_halo"]["score"] <= edge_limit
     )
-    checks["lighting_mismatch"]["pass"] = (
+    checks["boundary_sharpness_mismatch"]["pass"] = (
+        None
+        if sharp_limit is None
+        else checks["boundary_sharpness_mismatch"]["score"] <= sharp_limit
+    )
+    lighting_limits_available = any(
+        value is not None for value in (delta_l_limit, delta_ab_limit, gradient_limit)
+    )
+    checks["lighting_mismatch"]["pass"] = None if not lighting_limits_available else (
         (delta_l_limit is None or checks["lighting_mismatch"]["delta_l"] <= delta_l_limit)
         and (delta_ab_limit is None or checks["lighting_mismatch"]["delta_ab"] <= delta_ab_limit)
-        and (
-            gradient_limit is None
-            or checks["lighting_mismatch"]["gradient_mismatch"] <= gradient_limit
-        )
+        and (gradient_limit is None or checks["lighting_mismatch"]["gradient_mismatch"] <= gradient_limit)
     )
     support = checks["support_alignment"]
-    support["pass"] = (
+    support_limits_available = any(
+        value is not None for value in (gap_limit, confidence_min, overlap_min)
+    )
+    support["pass"] = None if not support_limits_available else (
         support["placement_mode"] == "floating"
         or (
             (gap_limit is None or support["contact_gap_px"] <= gap_limit)
@@ -278,9 +294,8 @@ def _apply_thresholds(checks: dict[str, Any], thresholds: dict[str, float]) -> N
         )
     )
     shadow = checks["shadow_alignment"]
-    shadow["pass"] = (
-        (coverage_min is None or shadow["contact_coverage"] >= coverage_min)
-        and shadow["direction_consistent"]
+    shadow["pass"] = None if coverage_min is None else (
+        shadow["contact_coverage"] >= coverage_min and shadow["direction_consistent"]
     )
     checks["identity_protection"]["pass"] = checks["identity_protection"]["core_lock_ratio"] >= core_min
 
@@ -310,34 +325,56 @@ def build_fusion_qa_report(
     thresholds_override: dict[str, float] | None = None,
 ) -> dict[str, Any]:
     checks = _raw_metrics(result, background, core_lock_ratio=core_lock_ratio)
+    for name, check in checks.items():
+        check["kind"] = CHECK_KINDS[name]
     thresholds = thresholds_override or load_fusion_thresholds(thresholds_path)
     if not thresholds:
-        for check in checks.values():
-            check["pass"] = None
+        for name, check in checks.items():
+            check["pass"] = (
+                check["core_lock_ratio"] >= 0.95
+                if name == "identity_protection"
+                else None
+            )
+        identity_failed = checks["identity_protection"]["pass"] is False
         return {
-            "status": "warn",
+            "status": "fail" if identity_failed else "warn",
             "mode": "report_only",
             "calibrated": False,
             "thresholds_path": str(thresholds_path) if thresholds_path else None,
             "checks": checks,
-            "retry_target": "none",
-            "reason": "fusion_thresholds_unavailable_report_only",
-            "warnings": ["fusion_qa_requires_human_calibration_before_automatic_routing"],
+            "retry_target": "identity_protection" if identity_failed else "none",
+            "reason": "product_core_changed" if identity_failed else "fusion_thresholds_unavailable_report_only",
+            "warnings": (
+                ["product_core_changed"]
+                if identity_failed
+                else ["fusion_qa_requires_human_calibration_before_automatic_routing"]
+            ),
+            "interpretation": {
+                "hard_invariants": ["identity_protection"],
+                "diagnostic_features": [name for name in checks if name != "identity_protection"],
+                "perceptual_quality": "requires_human_labels_or_optional_vlm",
+            },
         }
 
     _apply_thresholds(checks, thresholds)
     retry_target, reason = _route(checks)
     failures = [name for name, check in checks.items() if check.get("pass") is False]
+    unresolved = [name for name, check in checks.items() if check.get("pass") is None]
     return {
-        "status": "pass" if not failures else "fail",
-        "mode": "calibrated",
+        "status": "fail" if failures else ("warn" if unresolved else "pass"),
+        "mode": "calibrated_partial" if unresolved else "calibrated",
         "calibrated": True,
         "thresholds_path": str(thresholds_path) if thresholds_path else "override",
         "thresholds": thresholds,
         "checks": checks,
         "retry_target": retry_target,
         "reason": reason,
-        "warnings": failures,
+        "warnings": failures + [f"unresolved:{name}" for name in unresolved],
+        "interpretation": {
+            "hard_invariants": ["identity_protection"],
+            "diagnostic_features": [name for name in checks if name != "identity_protection"],
+            "perceptual_quality": "thresholds_are_calibrated_proxies_not_direct_naturalness_scores",
+        },
     }
 
 
@@ -431,7 +468,7 @@ def evaluate_refine_acceptance(
     calibrated = bool(baseline_report.get("calibrated")) and bool(
         candidate_report.get("calibrated")
     )
-    candidate_not_worse = report_penalty(candidate_report) <= report_penalty(baseline_report)
+    candidate_not_worse = report_penalty(candidate_report) < report_penalty(baseline_report)
     blockers = []
     if backend_status != "completed":
         blockers.append("backend_not_completed")
@@ -442,7 +479,7 @@ def evaluate_refine_acceptance(
     if not edge_residual_safe:
         blockers.append("edge_residual_worsened")
     if not candidate_not_worse:
-        blockers.append("fusion_qa_penalty_worsened")
+        blockers.append("fusion_qa_penalty_not_strictly_improved")
     return {
         "accepted": not blockers,
         "blockers": blockers,

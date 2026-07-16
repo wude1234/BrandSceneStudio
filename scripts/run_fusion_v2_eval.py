@@ -23,8 +23,15 @@ from brandscene.fusion_qa import (
     build_fusion_qa_report,
     evaluate_refine_acceptance,
     report_penalty,
+    retry_options,
 )
-from brandscene.fusion_v2 import core_mask, harmonize_product, powerpaint_edit_mask
+from brandscene.fusion_v2 import FusionOptions, core_mask, harmonize_product, powerpaint_edit_mask
+from brandscene.human_eval import (
+    build_review_manifest,
+    empty_labels,
+    materialize_blind_assets,
+    save_labels,
+)
 from brandscene.poster_renderer import render_poster_text
 from brandscene.powerpaint_backend import PowerPaintPersistentBackend
 from brandscene.schemas import scene_layout_from_dict, to_jsonable
@@ -66,6 +73,7 @@ def parse_args() -> argparse.Namespace:
     parser.add_argument("--thresholds", type=Path, default=ROOT / "configs/fusion_qa_thresholds.json")
     parser.add_argument("--powerpaint-policy", choices=["never", "on_fail", "always"], default="never")
     parser.add_argument("--gpu-id", type=int, default=1)
+    parser.add_argument("--acceptance-report", type=Path, default=None)
     return parser.parse_args()
 
 
@@ -151,6 +159,14 @@ def _percentile(values: list[float], fraction: float) -> float:
 
 def main() -> int:
     args = parse_args()
+    if args.all_200:
+        if args.acceptance_report is None or not args.acceptance_report.exists():
+            raise SystemExit("--all-200 requires a passing --acceptance-report from the frozen 50-case review")
+        acceptance = _load_json(args.acceptance_report)
+        if acceptance.get("status") != "pass":
+            raise SystemExit(
+                f"fusion acceptance is not passing: {acceptance.get('status')} {acceptance.get('failures', [])}"
+            )
     product_ids = _manifest_ids(args.product_manifest) if (args.all_200 or args.calibration_50) else [
         item.strip() for item in args.product_ids.split(",") if item.strip()
     ]
@@ -205,6 +221,31 @@ def main() -> int:
             background=background,
             thresholds_path=args.thresholds,
         )
+        deterministic_retry_report: dict[str, Any] | None = None
+        if qa.get("calibrated") and qa.get("status") == "fail" and qa.get("retry_target") != "identity_protection":
+            retry_option = retry_options(qa, FusionOptions())
+            if retry_option != FusionOptions():
+                retry_result = harmonize_product(
+                    background, layout, product_image, options=retry_option
+                )
+                retry_qa = build_fusion_qa_report(
+                    result=retry_result,
+                    background=background,
+                    thresholds_path=args.thresholds,
+                )
+                accepted_retry = report_penalty(retry_qa) < report_penalty(qa)
+                deterministic_retry_report = {
+                    "attempt": 1,
+                    "target": qa.get("retry_target"),
+                    "options": to_jsonable(retry_option),
+                    "accepted": accepted_retry,
+                    "baseline_penalty": report_penalty(qa),
+                    "candidate_penalty": report_penalty(retry_qa),
+                    "qa": retry_qa,
+                }
+                if accepted_retry:
+                    result = retry_result
+                    qa = retry_qa
         powerpaint_report: dict[str, Any] = {"status": "not_requested"}
         should_refine = args.powerpaint_policy == "always" or (
             args.powerpaint_policy == "on_fail" and qa.get("calibrated") and qa.get("status") == "fail"
@@ -240,6 +281,11 @@ def main() -> int:
                 qa = candidate_qa
 
         result.report["fill_refine"] = powerpaint_report
+        if deterministic_retry_report is not None:
+            (case_dir / "fusion_retry_1.json").write_text(
+                json.dumps(deterministic_retry_report, indent=2, ensure_ascii=False),
+                encoding="utf-8",
+            )
         _save_artifacts(case_dir, result.artifacts)
         result.image.save(case_dir / "v2_composite.png")
         v2_final, text_report = render_poster_text(
@@ -289,6 +335,10 @@ def main() -> int:
                 "layout_retry": result.report.get("placement", {}).get("layout_retry", False),
                 "powerpaint_status": powerpaint_report.get("status"),
                 "powerpaint_accepted": powerpaint_report.get("accepted", False),
+                "deterministic_retry_accepted": bool(
+                    deterministic_retry_report and deterministic_retry_report.get("accepted")
+                ),
+                "final_disposition": "manual_review" if qa.get("status") == "fail" else qa.get("status"),
             }
         )
         label_rows.append(
@@ -302,6 +352,8 @@ def main() -> int:
                 "shadow_issue": None,
                 "identity_changed": None,
                 "overall_natural": None,
+                "blind_preference": None,
+                "preference": None,
             }
         )
 
@@ -326,7 +378,10 @@ def main() -> int:
         powerpaint_status_counts[powerpaint_status] = powerpaint_status_counts.get(powerpaint_status, 0) + 1
     metrics = {
         "case_count": len(summary_rows),
-        "fusion_qa_calibrated": any(row.get("fusion_qa_mode") == "calibrated" for row in summary_rows),
+        "fusion_qa_calibrated": any(
+            str(row.get("fusion_qa_mode", "")).startswith("calibrated")
+            for row in summary_rows
+        ),
         "qa_status_counts": qa_status_counts,
         "deterministic_seconds": {
             "mean": round(sum(deterministic_times) / max(1, len(deterministic_times)), 4),
@@ -343,6 +398,14 @@ def main() -> int:
         "powerpaint": {
             "status_counts": powerpaint_status_counts,
             "accepted_count": sum(bool(row.get("powerpaint_accepted")) for row in summary_rows),
+            "call_rate": round(
+                sum(row.get("powerpaint_status") != "not_requested" for row in summary_rows)
+                / max(1, len(summary_rows)),
+                4,
+            ),
+        },
+        "deterministic_retry": {
+            "accepted_count": sum(bool(row.get("deterministic_retry_accepted")) for row in summary_rows)
         },
     }
     failure_taxonomy = {
@@ -374,8 +437,14 @@ def main() -> int:
     (output_root / "summary.json").write_text(
         json.dumps(summary, indent=2, ensure_ascii=False), encoding="utf-8"
     )
+    review_manifest = materialize_blind_assets(build_review_manifest(output_root))
+    (output_root / "review_manifest.json").write_text(
+        json.dumps(review_manifest, indent=2, ensure_ascii=False), encoding="utf-8"
+    )
+    review_labels = empty_labels(review_manifest)
+    save_labels(output_root / "human_labels.json", review_labels)
     (output_root / "human_labels_template.json").write_text(
-        json.dumps({"labels": label_rows}, indent=2, ensure_ascii=False), encoding="utf-8"
+        json.dumps(review_labels, indent=2, ensure_ascii=False), encoding="utf-8"
     )
     (output_root / "fusion_qa_metrics.json").write_text(
         json.dumps(metrics, indent=2, ensure_ascii=False), encoding="utf-8"

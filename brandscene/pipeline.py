@@ -9,6 +9,9 @@ import re
 
 from .aesthetic_qa import build_aesthetic_qa_report
 from .agent_trace import AgentTrace, route_retry_target
+from .candidate_selection import BestCandidateTracker, assess_candidate
+from .commitments import build_commitment_report, build_generation_spec
+from .experience_memory import ExperienceMemory
 from .image_backend import (
     LocalFluxPersistentBackend,
     build_fusion_report,
@@ -49,6 +52,11 @@ def _background_variant_report(layout) -> dict[str, object]:
         "index": int(parts[2]) if len(parts) > 2 and parts[2].isdigit() else None,
         "background_prompt": layout.background_prompt,
     }
+
+
+def _ad_category(layout) -> str:
+    category = str(_background_variant_report(layout).get("category", "unknown"))
+    return layout.style if category == "unknown" else category
 
 
 def _needs_light_retry(quality_report: dict[str, object], visual_qa_report: dict[str, object], aesthetic_report: dict[str, object]) -> bool:
@@ -418,6 +426,13 @@ class BrandScenePipeline:
         layout_paths: list[str] = []
         final_paths: list[str] = []
         scene_run_summaries: list[dict[str, object]] = []
+        generation_specs: list[dict[str, object]] = []
+        commitment_reports: list[dict[str, object]] = []
+        experience_memory = (
+            ExperienceMemory(self.config.experience_memory_path)
+            if self.config.enable_experience_memory
+            else None
+        )
         recorder.save_json("layouts/all_layouts.json", layouts)
 
         for layout in layouts:
@@ -431,6 +446,15 @@ class BrandScenePipeline:
                 repairs=layout_quality.get("repairs", []),
             )
             recorder.save_json(f"{scene_dir}/layout_quality.json", layout_quality)
+            generation_spec = build_generation_spec(request, layout)
+            generation_specs.append(generation_spec)
+            recorder.save_json(f"{scene_dir}/generation_spec.json", generation_spec)
+            agent_trace.step(
+                "compile_generation_spec",
+                scene_id=layout.scene_id,
+                commitment_count=len(generation_spec["constraints"]),
+                fixed_during_retry=True,
+            )
             layout_path = recorder.save_json(f"{scene_dir}/layout.json", layout)
             recorder.save_json(f"{scene_dir}/background_variant.json", _background_variant_report(layout))
             layout_paths.append(str(layout_path))
@@ -481,6 +505,16 @@ class BrandScenePipeline:
             visual_qa_report = render["visual_qa_report"]
             aesthetic_report = render["aesthetic_report"]
             vlm_qa_report = render["vlm_qa_report"]
+            best_candidate = BestCandidateTracker(
+                assess_candidate(
+                    candidate_id="initial",
+                    stage="initial",
+                    quality_report=quality_report,
+                    visual_qa_report=visual_qa_report,
+                    aesthetic_report=aesthetic_report,
+                    fusion_qa_report=fusion_qa_report,
+                )
+            )
             agent_trace.step(
                 "fuse_product",
                 scene_id=layout.scene_id,
@@ -550,10 +584,17 @@ class BrandScenePipeline:
                     recorder.save_json(f"{scene_dir}/aesthetic_qa_background_retry_{attempt}.json", retry_aesthetic)
                     retry_score = float(retry_aesthetic.get("score", 0.0))
                     current_score = float(aesthetic_report.get("score", 0.0))
-                    if (
-                        retry_quality.get("status") == "pass"
-                        and retry_visual.get("status") == "pass"
-                        and retry_score >= current_score
+                    retry_candidate = assess_candidate(
+                        candidate_id=f"background_retry_{attempt}",
+                        stage="background",
+                        quality_report=retry_quality,
+                        visual_qa_report=retry_visual,
+                        aesthetic_report=retry_aesthetic,
+                        fusion_qa_report=retry_render["fusion_qa_report"],
+                    )
+                    if best_candidate.consider(
+                        retry_candidate,
+                        reason="background_commitment_targeted_retry",
                     ):
                         background = retry_background
                         product_composite = retry_render["product_composite"]
@@ -579,6 +620,14 @@ class BrandScenePipeline:
                                 "aesthetic_score": retry_score,
                             },
                         )
+                        if experience_memory is not None:
+                            experience_memory.record_accepted(
+                                product_category=request.product_category,
+                                ad_category=_ad_category(layout),
+                                failed_commitment="background.reserved_area_clean",
+                                action="targeted_prompt_patch",
+                                improvement=max(0.0, retry_score - current_score),
+                            )
                         break
                     recorder.record(
                         "background_retry_rejected",
@@ -591,6 +640,7 @@ class BrandScenePipeline:
                             "original_aesthetic_score": current_score,
                         },
                     )
+                    break
 
             recorder.save_image(f"{scene_dir}/product_composite.png", product_composite)
             if product_composite_v1 is not None:
@@ -703,11 +753,19 @@ class BrandScenePipeline:
                     recorder.save_json(f"{scene_dir}/aesthetic_qa_retry.json", retry_aesthetic_report)
                     if retry_vlm_qa_report is not None:
                         recorder.save_json(f"{scene_dir}/vlm_qa_retry.json", retry_vlm_qa_report)
-                    if (
-                        retry_quality_report.get("status") == "pass"
-                        and retry_visual_qa_report.get("status") == "pass"
-                        and float(retry_aesthetic_report.get("score", 0.0)) >= float(aesthetic_report.get("score", 0.0))
+                    retry_candidate = assess_candidate(
+                        candidate_id="text_retry_1",
+                        stage="text",
+                        quality_report=retry_quality_report,
+                        visual_qa_report=retry_visual_qa_report,
+                        aesthetic_report=retry_aesthetic_report,
+                        fusion_qa_report=fusion_qa_report,
+                    )
+                    if best_candidate.consider(
+                        retry_candidate,
+                        reason="text_commitment_targeted_retry",
                     ):
+                        previous_aesthetic_score = float(aesthetic_report.get("score", 0.0))
                         final = retry_final
                         quality_report = retry_quality_report
                         visual_qa_report = retry_visual_qa_report
@@ -725,6 +783,17 @@ class BrandScenePipeline:
                                 "aesthetic_score": aesthetic_report.get("score"),
                             },
                         )
+                        if experience_memory is not None:
+                            experience_memory.record_accepted(
+                                product_category=request.product_category,
+                                ad_category=_ad_category(layout),
+                                failed_commitment="text.copy_readable",
+                                action="adaptive_underlay_rerender",
+                                improvement=max(
+                                    0.0,
+                                    float(aesthetic_report.get("score", 0.0)) - previous_aesthetic_score,
+                                ),
+                            )
                     else:
                         recorder.record(
                             "light_retry_rejected",
@@ -737,12 +806,35 @@ class BrandScenePipeline:
                             },
                         )
 
+            commitment_report = build_commitment_report(
+                request=request,
+                layout=layout,
+                layout_quality=layout_quality,
+                fusion_report=fusion_report,
+                fusion_qa_report=fusion_qa_report,
+                quality_report=quality_report,
+                visual_qa_report=visual_qa_report,
+                aesthetic_report=aesthetic_report,
+                vlm_qa_report=vlm_qa_report,
+            )
+            commitment_reports.append(commitment_report)
+            recorder.save_json(f"{scene_dir}/commitments.json", commitment_report)
+            recorder.save_json(f"{scene_dir}/best_candidate.json", best_candidate.to_dict())
+            agent_trace.step(
+                "verify_commitments",
+                status=str(commitment_report["overall_status"]),
+                scene_id=layout.scene_id,
+                entity_gate_passed=commitment_report["entity_gate_passed"],
+                counts=commitment_report["summary"]["counts"],
+            )
+
             final_route = route_retry_target(
                 quality_report=quality_report,
                 visual_qa_report=visual_qa_report,
                 aesthetic_report=aesthetic_report,
                 vlm_qa_report=vlm_qa_report,
                 fusion_qa_report=fusion_qa_report,
+                commitment_report=commitment_report,
             )
             agent_trace.decision(
                 scene_id=layout.scene_id,
@@ -754,6 +846,9 @@ class BrandScenePipeline:
                 aesthetic_status=aesthetic_report.get("status"),
                 vlm_retry_target=vlm_qa_report.get("retry_target") if vlm_qa_report else None,
                 fusion_retry_target=fusion_qa_report.get("retry_target") if fusion_qa_report else None,
+                failed_commitments=commitment_report["summary"]["hard_failures"]
+                + commitment_report["summary"]["high_failures"],
+                unresolved_commitments=commitment_report["summary"]["unresolved"],
             )
             final_poster_path = recorder.save_image(f"{scene_dir}/final_poster.png", final)
             final_path = recorder.save_image(f"{scene_dir}/final.png", final)
@@ -782,6 +877,8 @@ class BrandScenePipeline:
                     "vlm_qa_status": vlm_qa_report.get("retry_target") if vlm_qa_report else "disabled",
                     "fusion_qa_status": fusion_qa_report.get("status") if fusion_qa_report else "disabled",
                     "fusion_retry_target": fusion_qa_report.get("retry_target") if fusion_qa_report else "none",
+                    "commitment_status": commitment_report.get("overall_status"),
+                    "entity_gate_passed": commitment_report.get("entity_gate_passed"),
                 },
             )
             scene_run_summaries.append(
@@ -796,6 +893,8 @@ class BrandScenePipeline:
                     "quality_status": quality_report.get("status"),
                     "visual_qa_status": visual_qa_report.get("status"),
                     "aesthetic_status": aesthetic_report.get("status"),
+                    "commitment_status": commitment_report.get("overall_status"),
+                    "entity_gate_passed": commitment_report.get("entity_gate_passed"),
                 }
             )
 
@@ -816,7 +915,28 @@ class BrandScenePipeline:
             "scenes": scene_run_summaries,
             "final_images": final_paths,
             "agent_trace": agent_trace.to_dict()["summary"],
+            "commitment_summary": {
+                "pass": sum(item.get("overall_status") == "pass" for item in commitment_reports),
+                "manual_review": sum(item.get("overall_status") == "manual_review" for item in commitment_reports),
+                "fail": sum(item.get("overall_status") == "fail" for item in commitment_reports),
+            },
         }
+        recorder.save_json(
+            "generation_spec.json",
+            {"schema_version": 1, "run_id": recorder.run_id, "scenes": generation_specs},
+        )
+        recorder.save_json(
+            "commitments.json",
+            {"schema_version": 1, "run_id": recorder.run_id, "scenes": commitment_reports},
+        )
+        if experience_memory is not None:
+            experience_memory.save()
+            recorder.save_json("experience_memory.json", experience_memory.snapshot())
+        else:
+            recorder.save_json(
+                "experience_memory.json",
+                {"schema_version": 1, "enabled": False, "reason": "gated_until_fusion_acceptance"},
+            )
         recorder.save_json("agent_trace.json", agent_trace.to_dict())
         recorder.save_json("run_summary.json", run_summary)
         recorder.record("run_finished", asdict(output))

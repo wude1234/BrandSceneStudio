@@ -217,6 +217,7 @@ def main() -> int:
             style=str(case["style"]),
             scene_hint=compose_scene_hint(case, case.get("ad_category")),
             placement_mode=str(case.get("placement_mode", "supported")),
+            product_category=str(case.get("category", "unknown")),
         )
         output = pipeline.run(request)
         row = {

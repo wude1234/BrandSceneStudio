@@ -36,6 +36,12 @@ The graph executor routes failures to the responsible stage:
   confidence-gated cast shadows preserve the source product and packaging.
 - **Quality loop:** OCR, visual QA, aesthetic QA, fusion QA, structured agent
   traces, failure routing, and stage-local retries.
+- **Constraint-driven decisions:** each scene emits a fixed generation spec and
+  owned commitments. Product identity and exact copy are hard gates, so an
+  aesthetic score cannot hide a correctness failure.
+- **Safe retries:** best-so-far selection accepts only strict improvements in
+  hard failures, high-severity failures, then aesthetic score; ties and
+  regressions roll back automatically.
 - **Batch evaluation:** accepts a single product, an image directory, or a
   manifest and can evaluate product x style x advertising-category matrices.
 - **Optional backends:** OpenAI layout/image tools, VLM QA, and PowerPaint edge
@@ -128,6 +134,55 @@ export POWERPAINT_CHECKPOINT=/path/to/powerpaint/checkpoint
 Enable it with `--fusion-refine-backend powerpaint` and
 `--fusion-refine-policy on_fail` after calibrating Fusion QA thresholds.
 
+## Fusion Human Review
+
+Freeze an existing 50-case evaluation, then launch the randomized internal
+A/B review UI:
+
+```bash
+python scripts/archive_fusion_eval.py \
+  --source /path/to/fusion_eval_run \
+  --destination /path/to/frozen_eval
+
+python scripts/backfill_fusion_eval_commitments.py \
+  --eval-root /path/to/frozen_eval
+
+python scripts/run_fusion_labeler.py \
+  --eval-root /path/to/frozen_eval \
+  --port 7861
+```
+
+After all labels are complete, calibrate only diagnostic proxies that meet the
+out-of-fold precision and recall gates:
+
+```bash
+python scripts/calibrate_fusion_qa.py \
+  --labels /path/to/frozen_eval/human_labels.json \
+  --output configs/fusion_qa_thresholds.json \
+  --metrics-output /path/to/frozen_eval/evaluation_oof_metrics.json
+
+python scripts/check_fusion_acceptance.py \
+  --eval-root /path/to/frozen_eval \
+  --output /path/to/frozen_eval/fusion_acceptance_report.json
+```
+
+Metrics with fewer than eight positive or eight negative labels, insufficient
+variation, or weak OOF performance remain report-only.
+
+The 200-case regression command requires a passing acceptance report and reuses
+existing backgrounds; it does not invoke FLUX:
+
+```bash
+python scripts/run_fusion_v2_eval.py \
+  --all-200 \
+  --runs-root /path/to/existing/runs \
+  --product-manifest /path/to/products.json \
+  --thresholds configs/fusion_qa_thresholds.json \
+  --acceptance-report /path/to/frozen_eval/fusion_acceptance_report.json \
+  --powerpaint-policy on_fail \
+  --output-root /path/to/fusion_200_regression
+```
+
 ## Tests
 
 ```bash
@@ -151,6 +206,9 @@ product_composite.png
 final_poster.png
 fusion_report.json
 fusion_qa.json
+generation_spec.json
+commitments.json
+best_candidate.json
 visual_qa.json
 aesthetic_qa.json
 agent_trace.json

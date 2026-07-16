@@ -53,6 +53,7 @@ class PipelineInput:
     style: StyleName = "lifestyle"
     scene_hint: str | None = None
     placement_mode: PlacementMode = "supported"
+    product_category: str = "unknown"
 
 
 @dataclass
@@ -79,6 +80,8 @@ class BrandSceneConfig:
     fusion_retry_max_attempts: int = 2
     fusion_qa_thresholds_path: Path = Path("configs/fusion_qa_thresholds.json")
     max_retry_per_stage: int = 1
+    enable_experience_memory: bool = False
+    experience_memory_path: Path = Path("outputs/experience_memory.json")
     vlm_model_or_api: str = "heuristic_vlm_stub"
     openai_model: str = "gpt-5.5"
     openai_image_model: str = "gpt-image-2"

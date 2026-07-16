@@ -35,6 +35,7 @@ def summarize_artifacts(artifacts_dir: str) -> str:
         vlm_qa = _load_json(quality_path.parent / "vlm_qa.json")
         fusion_report = _load_json(quality_path.parent / "fusion_report.json")
         fusion_qa = _load_json(quality_path.parent / "fusion_qa.json")
+        commitments = _load_json(quality_path.parent / "commitments.json")
         ocr = (quality.get("checks", {}) or {}).get("ocr", {}) or {}
         ocr_items = ocr.get("items", []) or []
         ocr_pass = sum(1 for item in ocr_items if item.get("pass"))
@@ -47,6 +48,8 @@ def summarize_artifacts(artifacts_dir: str) -> str:
             f"fusion={fusion_report.get('backend', 'missing')} "
             f"fusion_qa={fusion_qa.get('status', 'missing')}/"
             f"{fusion_qa.get('mode', 'missing')} "
+            f"commitments={commitments.get('overall_status', 'missing')} "
+            f"entity_gate={commitments.get('entity_gate_passed', 'unknown')} "
             f"warnings={len(quality.get('warnings', []) or [])}+{len(visual_qa.get('warnings', []) or [])}"
         )
     return "\n".join(lines)
@@ -72,6 +75,7 @@ def build_review_markdown(artifacts_dir: str) -> str:
         vlm_qa = _load_json(scene_dir / "vlm_qa.json")
         fusion_report = _load_json(scene_dir / "fusion_report.json")
         fusion_qa = _load_json(scene_dir / "fusion_qa.json")
+        commitments = _load_json(scene_dir / "commitments.json")
         ocr_items = (((quality.get("checks", {}) or {}).get("ocr", {}) or {}).get("items", []) or [])
         ocr_pass = sum(1 for item in ocr_items if item.get("pass"))
         lines.append(
@@ -98,6 +102,12 @@ def build_review_markdown(artifacts_dir: str) -> str:
                 f"  \n  Fusion QA: status=`{fusion_qa.get('status')}` "
                 f"mode=`{fusion_qa.get('mode')}` retry=`{fusion_qa.get('retry_target')}`"
             )
+        if commitments:
+            lines.append(
+                f"  \n  Commitments: status=`{commitments.get('overall_status')}` "
+                f"entity_gate=`{commitments.get('entity_gate_passed')}` "
+                f"unresolved=`{len((commitments.get('summary') or {}).get('unresolved', []))}`"
+            )
     lines.extend(
         [
             "",
@@ -112,6 +122,8 @@ def build_review_markdown(artifacts_dir: str) -> str:
             "- `fusion_report.json`: product scale, color matching, and shadow decisions",
             "- `fusion_qa.json`: calibrated fusion checks and retry routing",
             "- `agent_trace.json`: agent graph decisions and retry targets",
+            "- `generation_spec.json` / `commitments.json`: fixed requirements, evidence, owners, and unresolved constraints",
+            "- `best_candidate.json`: strict-improvement retry acceptance and rollback history",
             "- `trace.jsonl`: agent/tool execution trace",
         ]
     )

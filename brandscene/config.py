@@ -56,6 +56,12 @@ def load_config(path: str | Path | None = None) -> BrandSceneConfig:
         runtime.get("fusion_qa_thresholds_path"), config.fusion_qa_thresholds_path
     )
     config.max_retry_per_stage = int(runtime.get("max_retry_per_stage", config.max_retry_per_stage))
+    config.enable_experience_memory = bool(
+        runtime.get("enable_experience_memory", config.enable_experience_memory)
+    )
+    config.experience_memory_path = _path(
+        runtime.get("experience_memory_path"), config.experience_memory_path
+    )
     config.dry_run = bool(runtime.get("dry_run", config.dry_run))
     config.render_poster_text = bool(runtime.get("render_poster_text", config.render_poster_text))
     config.enable_ocr_check = bool(runtime.get("enable_ocr_check", config.enable_ocr_check))
@@ -107,6 +113,9 @@ def load_config(path: str | Path | None = None) -> BrandSceneConfig:
     config.powerpaint_repo = _environment_path("POWERPAINT_REPO", config.powerpaint_repo)
     config.powerpaint_checkpoint = _environment_path(
         "POWERPAINT_CHECKPOINT", config.powerpaint_checkpoint
+    )
+    config.experience_memory_path = _environment_path(
+        "BRANDSCENE_EXPERIENCE_MEMORY", config.experience_memory_path
     )
 
     return config

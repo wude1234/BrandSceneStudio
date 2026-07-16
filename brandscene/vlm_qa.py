@@ -65,6 +65,39 @@ def build_vlm_qa_report(
         retry_target = "fusion"
         reason = fusion_issue
 
+    commitment_answers = [
+        {
+            "commitment_id": "entity.product_present",
+            "question": f"Is exactly one clear {request.product_name} visibly present?",
+            "answer": "yes" if product_ok else "no",
+            "retry_target": "fusion",
+        },
+        {
+            "commitment_id": "relation.product_grounded",
+            "question": "Does the product make physically plausible contact with its support surface?",
+            "answer": "yes" if product_ok else "uncertain",
+            "retry_target": "fusion",
+        },
+        {
+            "commitment_id": "text.copy_exact",
+            "question": "Is the requested advertising copy readable and exact?",
+            "answer": "yes" if ocr_ok and text_contrast_ok else "no",
+            "retry_target": "text",
+        },
+        {
+            "commitment_id": "background.reserved_area_clean",
+            "question": "Is the area around the product and copy free of distracting objects?",
+            "answer": "yes" if background_issue == "none" else "no",
+            "retry_target": "background",
+        },
+        {
+            "commitment_id": "ad_quality.poster_like",
+            "question": "Does the result look like a coherent commercial product advertisement?",
+            "answer": "yes" if aesthetic_score >= 0.64 and background_issue == "none" else "uncertain",
+            "retry_target": "review",
+        },
+    ]
+
     return {
         "available": model_or_api not in {"", "none", "disabled"},
         "backend": "heuristic_vlm_stub",
@@ -77,6 +110,7 @@ def build_vlm_qa_report(
         "layout_issue": layout_issue,
         "retry_target": retry_target,
         "reason": reason,
+        "commitment_answers": commitment_answers,
         "inputs": {
             "product_name": request.product_name,
             "campaign_prompt": request.campaign_prompt,
@@ -90,4 +124,3 @@ def build_vlm_qa_report(
             "Use qa_backend=vlm or hybrid to save this report; replace backend later without changing pipeline artifacts.",
         ],
     }
-

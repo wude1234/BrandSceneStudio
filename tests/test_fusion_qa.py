@@ -109,6 +109,19 @@ class FusionQATests(unittest.TestCase):
         self.assertEqual(report["retry_target"], "identity_protection")
         self.assertEqual(retry_options(report, FusionOptions()), FusionOptions())
 
+    def test_identity_hard_failure_is_active_without_perceptual_thresholds(self) -> None:
+        with tempfile.TemporaryDirectory() as temp_dir:
+            background, result = _fixture(temp_dir)
+            report = build_fusion_qa_report(
+                result=result,
+                background=background,
+                thresholds_path=Path(temp_dir) / "missing.json",
+                core_lock_ratio=0.8,
+            )
+        self.assertEqual(report["status"], "fail")
+        self.assertFalse(report["calibrated"])
+        self.assertEqual(report["retry_target"], "identity_protection")
+
     def test_outer_edge_ghost_increases_halo_residual(self) -> None:
         with tempfile.TemporaryDirectory() as temp_dir:
             background, result = _fixture(temp_dir)
